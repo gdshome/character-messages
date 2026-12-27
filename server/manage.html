@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Messages from characters</title>
+<style>
+:root { color-scheme: dark; --bg: #17151c; --side: #1f1c26; --raised: #2a2633; --line: #3b3546; --text: #efecf5; --muted: #aaa3b8; --heart: #ff5c7a; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 980px; padding: 28px 22px 60px; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--heart); border-color: var(--heart); color: #1d0a10; font-weight: 600; }
+input, textarea, select { background: var(--side); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--heart); }
+:focus-visible { outline: 2px solid var(--heart); outline-offset: 2px; }
+h1 { font-size: 24px; margin: 0; }
+h2 { font-size: 18px; margin: 28px 0 8px; }
+p { margin: 4px 0 0; color: var(--muted); max-width: 72ch; }
+#note { min-height: 22px; margin: 12px 0; }
+#note.bad { color: #ff9d9d; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.row:last-child { border-bottom: 1px solid var(--line); }
+.row .name { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.row small { color: var(--muted); display: block; }
+.row img { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; background: var(--raised); }
+label.field { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+label.field input, label.field textarea, label.field select { color: var(--text); font-size: 15px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>AI for messages from characters</h1>
+<p>The server writes these messages by itself, so it needs its own way to an AI. Any service with an OpenAI-style address works. For Ollama that is http://its-address:11434.</p>
+<p id="note" role="status"></p>
+<form id="form" style="display:grid;gap:14px;max-width:560px">
+    <label class="field">Address <input id="url" type="url" placeholder="http://192.168.1.100:11434" autocomplete="off" required></label>
+    <label class="field">Model <input id="model" autocomplete="off" required></label>
+    <label class="field">API key, only if the service needs one <input id="key" type="password" autocomplete="new-password"></label>
+    <div style="display:flex;gap:14px;flex-wrap:wrap">
+        <label class="field">Longest message, tokens <input id="maxTokens" type="number" min="50" max="4000" step="1" style="width:150px"></label>
+        <label class="field">Temperature <input id="temperature" type="number" min="0" max="2" step="0.01" style="width:150px"></label>
+    </div>
+    <div><button class="main">Save</button> <button type="button" id="test">Save and test</button></div>
+</form>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let token = '';
+async function call(url, body) {
+    const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token }, body: JSON.stringify(body) };
+    const response = await fetch(url, options);
+    if (response.status === 403) throw new Error('You are signed out. Sign in to SillyTavern as an administrator, then reload this page.');
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(answer.error || `The server answered with error ${response.status}.`);
+    return answer;
+}
+function say(text, bad = false) { $('note').textContent = text; $('note').classList.toggle('bad', bad); }
+function make(tag, text, props = {}) { const e = Object.assign(document.createElement(tag), props); if (text) e.textContent = text; return e; }
+async function start(load) {
+    try { token = (await (await fetch('/csrf-token')).json()).token; await load(); } catch (error) { say(error.message, true); }
+}
+
+const API = '/api/plugins/character-messages/admin';
+function fill(c) {
+    for (const k of ['url', 'model', 'maxTokens', 'temperature']) $(k).value = c[k];
+    $('key').value = '';
+    $('key').placeholder = c.hasKey ? 'Saved. Leave empty to keep it.' : '';
+}
+async function save() {
+    const body = { url: $('url').value, model: $('model').value, maxTokens: $('maxTokens').value, temperature: $('temperature').value };
+    if ($('key').value) body.key = $('key').value;
+    fill(await call(`${API}/connection`, body));
+}
+$('form').onsubmit = async event => { event.preventDefault(); try { await save(); say('Saved.'); } catch (error) { say(error.message, true); } };
+$('test').onclick = async () => {
+    if (!$('form').reportValidity()) return;
+    $('test').disabled = true;
+    try { await save(); say('Saved. Waiting for the AI…'); say(`It works. The AI wrote: ${(await call(`${API}/test`, {})).text}`); } catch (error) { say(error.message, true); }
+    $('test').disabled = false;
+};
+start(async () => fill(await call(`${API}/connection`)));
+</script>
+</body>
+</html>

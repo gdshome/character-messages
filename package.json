@@ -1,0 +1,8 @@
+{
+    "name": "character-messages",
+    "version": "1.0.0",
+    "private": true,
+    "description": "Characters write first after a quiet spell",
+    "type": "module",
+    "main": "server/index.js"
+}
