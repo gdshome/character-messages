@@ -33,9 +33,12 @@ label.field input, label.field textarea, label.field select { color: var(--text)
 </head>
 <body>
 <h1>AI for messages from characters</h1>
-<p>The server writes these messages by itself, so it needs its own way to an AI. Any service with an OpenAI-style address works. For Ollama that is http://its-address:11434.</p>
+<p>The server writes these messages by itself, also when nobody has SillyTavern open.</p>
 <p id="note" role="status"></p>
 <form id="form" style="display:grid;gap:14px;max-width:560px">
+    <label style="display:flex;gap:10px;cursor:pointer"><input type="radio" name="mode" value="chat" style="width:18px;height:18px;accent-color:var(--heart);flex:none"><span>Use the AI of each chat<br><small style="color:var(--muted)">Every account uses the connection, model and key that it has selected in SillyTavern.</small></span></label>
+    <label style="display:flex;gap:10px;cursor:pointer"><input type="radio" name="mode" value="own" style="width:18px;height:18px;accent-color:var(--heart);flex:none"><span>Use one AI for all messages<br><small style="color:var(--muted)">Any service with an OpenAI-style address. For Ollama that is http://its-address:11434.</small></span></label>
+    <fieldset id="own" style="display:grid;gap:14px;border:0;margin:0;padding:0">
     <label class="field">Address <input id="url" type="url" placeholder="http://192.168.1.100:11434" autocomplete="off" required></label>
     <label class="field">Model <input id="model" autocomplete="off" required></label>
     <label class="field">API key, only if the service needs one <input id="key" type="password" autocomplete="new-password"></label>
@@ -43,6 +46,7 @@ label.field input, label.field textarea, label.field select { color: var(--text)
         <label class="field">Longest message, tokens <input id="maxTokens" type="number" min="50" max="4000" step="1" style="width:150px"></label>
         <label class="field">Temperature <input id="temperature" type="number" min="0" max="2" step="0.01" style="width:150px"></label>
     </div>
+    </fieldset>
     <div><button class="main">Save</button> <button type="button" id="test">Save and test</button></div>
 </form>
 <script>
@@ -64,13 +68,17 @@ async function start(load) {
 }
 
 const API = '/api/plugins/character-messages/admin';
+const mode = () => $('form').elements.mode.value;
+function toggle() { $('own').hidden = $('own').disabled = mode() !== 'own'; }
 function fill(c) {
+    $('form').elements.mode.value = c.mode;
+    toggle();
     for (const k of ['url', 'model', 'maxTokens', 'temperature']) $(k).value = c[k];
     $('key').value = '';
     $('key').placeholder = c.hasKey ? 'Saved. Leave empty to keep it.' : '';
 }
 async function save() {
-    const body = { url: $('url').value, model: $('model').value, maxTokens: $('maxTokens').value, temperature: $('temperature').value };
+    const body = { mode: mode(), url: $('url').value, model: $('model').value, maxTokens: $('maxTokens').value, temperature: $('temperature').value };
     if ($('key').value) body.key = $('key').value;
     fill(await call(`${API}/connection`, body));
 }
@@ -78,9 +86,10 @@ $('form').onsubmit = async event => { event.preventDefault(); try { await save()
 $('test').onclick = async () => {
     if (!$('form').reportValidity()) return;
     $('test').disabled = true;
-    try { await save(); say('Saved. Waiting for the AI…'); say(`It works. The AI wrote: ${(await call(`${API}/test`, {})).text}`); } catch (error) { say(error.message, true); }
+    try { await save(); say('Saved. Waiting for the AI…'); const answer = await call(`${API}/test`, {}); say(`It works${answer.model ? ` with ${answer.model}` : ''}. The AI wrote: ${answer.text}`); } catch (error) { say(error.message, true); }
     $('test').disabled = false;
 };
+for (const e of $('form').elements.mode) e.onchange = toggle;
 start(async () => fill(await call(`${API}/connection`)));
 </script>
 </body>

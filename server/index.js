@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { askLikeChat, selected } from './ai.js';
 import { accounts, admin, answer, cardFile, dataRoot, nameOf, ownFolder, readCard, readJson, Refused, safeHandle, writeJson } from './lib.js';
 
 export const info = { id: 'character-messages', name: 'Character Messages', description: 'Characters write first after a quiet spell.' };
@@ -18,7 +19,8 @@ let base = '';
 /* ---------- settings ---------- */
 
 const connectionFile = () => path.join(base, 'connection.json');
-const connection = () => ({ url: '', model: '', key: '', maxTokens: 400, temperature: 0.9, ...readJson(connectionFile(), {}) });
+// mode 'chat' uses the AI of each chat, 'own' the one that an administrator entered.
+const connection = () => ({ mode: 'chat', url: '', model: '', key: '', maxTokens: 400, temperature: 0.9, ...readJson(connectionFile(), {}) });
 const accountFile = handle => path.join(base, 'accounts', `${safeHandle(handle)}.json`);
 const readAccount = handle => ({ characters: {}, quiet: [23, 8], timeZone: '', waiting: {}, inbox: [], ...readJson(accountFile(handle), {}) });
 const writeAccount = (handle, data) => writeJson(accountFile(handle), data);
@@ -71,7 +73,7 @@ function spell(milliseconds) {
 function prompt(card, messages, settings, since) {
     const data = card.data ?? card;
     const char = nameOf(card);
-    const user = messages.findLast(m => m.is_user)?.name || settings.name1 || 'User';
+    const user = messages.findLast(m => m.is_user)?.name || settings.username || 'User';
     const fill = text => names(text, char, user).trim();
     const about = [
         fill(String(data.system_prompt ?? '').replace(/\{\{original\}\}/gi, '')) || `Write as ${char} in a fictional chat with ${user}.`,
@@ -102,7 +104,26 @@ function clean(text, char) {
     return out;
 }
 
-async function ask(messages) {
+/** Why an account can't get messages now, or ''. */
+function trouble(handle) {
+    const c = connection();
+    if (c.mode === 'own') return c.url && c.model ? '' : 'An administrator has to set up the AI for this first.';
+    try {
+        selected(handle);
+        return '';
+    } catch (error) {
+        if (error instanceof Refused) return error.message;
+        throw error;
+    }
+}
+
+/** Returns { text, model, api }. */
+async function ask(handle, messages, names, chat) {
+    const c = connection();
+    return c.mode === 'own' ? { text: await askOwn(messages), model: c.model, api: 'custom' } : askLikeChat(handle, messages, names, chat);
+}
+
+async function askOwn(messages) {
     const c = connection();
     if (!c.url || !c.model) throw new Refused('An administrator has to set up the AI for this first.');
     let response;
@@ -125,7 +146,9 @@ async function ask(messages) {
 async function write(handle, avatar, chat, last, messages) {
     const card = readCard(path.join(dataRoot(), handle, 'characters', avatar));
     const settings = readJson(path.join(dataRoot(), handle, 'settings.json'), {});
-    const text = clean(await ask(prompt(card, messages, settings, Date.now() - chat.time)), nameOf(card));
+    const user = messages.findLast(m => m.is_user)?.name || settings.username || 'User';
+    const answered = await ask(handle, prompt(card, messages, settings, Date.now() - chat.time), { char: nameOf(card), user }, messages);
+    const text = clean(answered.text, nameOf(card));
     if (!text) throw new Refused('The AI sent an empty message.');
     // The person may have written in the meantime.
     const now = latestChat(handle, avatar);
@@ -133,7 +156,7 @@ async function write(handle, avatar, chat, last, messages) {
     if (!still || mark(still) !== mark(last)) return false;
     const account = readAccount(handle);
     account.inbox = account.inbox.filter(m => m.avatar !== avatar);
-    account.inbox.push({ id: crypto.randomUUID(), avatar, name: nameOf(card), file: chat.file, text, time: new Date().toISOString(), after: mark(last), model: connection().model });
+    account.inbox.push({ id: crypto.randomUUID(), avatar, name: nameOf(card), file: chat.file, text, time: new Date().toISOString(), after: mark(last), model: answered.model, api: answered.api });
     writeAccount(handle, account);
     return true;
 }
@@ -155,7 +178,7 @@ export function isQuiet(hour, [from, to]) {
 let looking = false;
 /** One look at all accounts. The AI gets one request at a time. */
 async function look() {
-    if (looking || !connection().url) return;
+    if (looking) return;
     looking = true;
     try {
         for (const handle of accounts()) {
@@ -219,8 +242,7 @@ const mine = request => request.user.profile.handle;
 function settings(request) {
     const account = readAccount(mine(request));
     const wish = own(account.characters, String(request.query.avatar ?? '')) ?? { on: false, hours: [6, 24] };
-    const c = connection();
-    return { admin: !!request.user.profile.admin, ready: !!(c.url && c.model), wish, quiet: account.quiet };
+    return { admin: !!request.user.profile.admin, trouble: trouble(mine(request)), wish, quiet: account.quiet };
 }
 
 function saveSettings(request) {
@@ -255,7 +277,7 @@ function take(handle, avatar) {
     });
 }
 
-const line = m => ({ name: m.name, is_user: false, is_system: false, send_date: m.time, mes: m.text, extra: { api: 'custom', model: m.model, character_messages: true } });
+const line = m => ({ name: m.name, is_user: false, is_system: false, send_date: m.time, mes: m.text, extra: { api: m.api, model: m.model, character_messages: true } });
 
 /** Writes a waiting message into its chat file. For a chat that nobody has open. */
 function deliver(request) {
@@ -301,12 +323,17 @@ function readConnection() {
 
 function saveConnection(request) {
     const old = connection();
+    const mode = request.body.mode === 'own' ? 'own' : 'chat';
+    if (mode === 'chat') {
+        writeJson(connectionFile(), { ...old, mode });
+        return readConnection();
+    }
     let url = String(request.body.url ?? '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
     if (url && !/^https?:\/\/[^\s]+$/.test(url)) throw new Refused('The address has to start with http:// or https://.');
     if (url && !/\/v\d+$/.test(url)) url += '/v1';
     const key = request.body.key === undefined || request.body.key === null ? old.key : String(request.body.key).trim();
     writeJson(connectionFile(), {
-        url, model: String(request.body.model ?? '').trim(),
+        mode, url, model: String(request.body.model ?? '').trim(),
         // A saved key belongs to the address it was entered for.
         key: url === old.url || request.body.key ? key : '',
         maxTokens: Math.min(4000, Math.max(50, Math.floor(Number(request.body.maxTokens) || 400))),
@@ -315,10 +342,11 @@ function saveConnection(request) {
     return readConnection();
 }
 
-async function test() {
-    const text = clean(await ask([{ role: 'system', content: 'You are a friendly shopkeeper in a story.' }, { role: 'user', content: 'Greet a customer in one short sentence.' }]), 'Shopkeeper');
+async function test(request) {
+    const answered = await ask(mine(request), [{ role: 'system', content: 'You are a friendly shopkeeper in a story.' }, { role: 'user', content: 'Greet a customer in one short sentence.' }], { char: 'Shopkeeper', user: 'Customer' }, []);
+    const text = clean(answered.text, 'Shopkeeper');
     if (!text) throw new Refused('The AI sent an empty message. A model that thinks first may need more tokens.');
-    return { text };
+    return { text, model: answered.model };
 }
 
 let timer;

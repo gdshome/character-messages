@@ -19,9 +19,15 @@ You need access to the server and a SillyTavern administrator account.
 
 A plugin can do anything that SillyTavern can do on the server, so only install plugins you trust.
 
-## Set up the AI
+## Which AI writes
 
-The server writes these messages by itself, also when nobody has SillyTavern open. So it needs its own way to an AI, separate from the one in your chats. As an administrator, open **Extensions > Character Messages > Set up the AI**. Any service with an OpenAI-style address works, Ollama included. An API key is kept in `_character-messages/connection.json` in SillyTavern's data folder, readable by whoever can read that folder. If the AI service charges, every account's messages count towards your bill.
+Each message comes from the AI of its chat: the connection and key that the account has selected in SillyTavern, and the model that wrote the last reply there. If that model is gone, the selected one is used. Nothing has to be set up. All Chat Completion and Text Completion sources work. NovelAI, AI Horde and KoboldAI Classic don't.
+
+The server uses the account's own key, also when nobody has SillyTavern open, so messages can cost that account money.
+
+To use one AI for everybody instead, an administrator opens **Extensions > Character Messages > Choose the AI**. The key for that is kept in `_character-messages/connection.json` in SillyTavern's data folder, readable by whoever can read that folder.
+
+The reply length limit of the account counts, but the other values of a preset, such as the temperature, don't go along.
 
 ## Use
 

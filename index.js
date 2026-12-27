@@ -11,7 +11,7 @@ const HTML = `
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
-        <a id="cm_manage" class="menu_button" href="${API}/manage" target="_blank" rel="noopener" style="display:none">Set up the AI</a>
+        <a id="cm_manage" class="menu_button" href="${API}/manage" target="_blank" rel="noopener" style="display:none">Choose the AI</a>
         <div id="cm_text"></div>
         <div id="cm_form">
             <label class="checkbox_label"><input id="cm_on" type="checkbox"><span id="cm_who"></span></label>
@@ -46,7 +46,7 @@ async function show() {
     }
     $('#cm_manage').toggle(s.admin);
     if (current()?.avatar !== character?.avatar) return;
-    if (!s.ready) return $('#cm_text').text(s.admin ? 'Set up the AI first.' : 'An administrator has to set up the AI for this first.');
+    if (s.trouble) return $('#cm_text').text(s.trouble);
     if (!character) return $('#cm_text').text('Open a one-to-one chat to let that character write first.');
     $('#cm_text').text('');
     $('#cm_who').text(`${character.name} may write to me first`);
@@ -126,6 +126,7 @@ jQuery(() => {
     $('#cm_now').on('click', writeNow);
     const { eventSource, eventTypes } = ctx();
     eventSource.on(eventTypes.CHAT_CHANGED, show);
+    if (eventTypes.MAIN_API_CHANGED) eventSource.on(eventTypes.MAIN_API_CHANGED, () => setTimeout(show, 3000)); // after the settings are saved
     eventSource.on(eventTypes.APP_READY, collect);
     window.addEventListener('focus', collect);
     setInterval(collect, 60 * 1000);
