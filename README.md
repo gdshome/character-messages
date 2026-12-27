@@ -27,7 +27,9 @@ The server uses the account's own key, also when nobody has SillyTavern open, so
 
 To use one AI for everybody instead, an administrator opens **Extensions > Character Messages > Choose the AI**. The key for that is kept in `_character-messages/connection.json` in SillyTavern's data folder, readable by whoever can read that folder.
 
-The reply length limit of the account counts, but the other values of a preset, such as the temperature, don't go along.
+The plugin remembers the last requests that your chats sent to an AI, from SillyTavern's page or from an app. A message goes on from the request behind the last reply, so your preset, lorebooks, author's note and prompt format all count. When that request isn't known, as right after installing this, the plugin puts one together from the card, your persona and the chat, in your prompt format but without lorebooks and the author's note. For accounts that let a character write first, the remembered requests are kept in `_character-messages/requests`, so that they survive a restart. They contain parts of your chats.
+
+**What the AI got last time** in the panel shows the whole request and the answer, in case a message doesn't fit.
 
 ## Use
 
@@ -36,7 +38,6 @@ Each account chooses for itself. In a chat, open **Extensions > Character Messag
 - The message comes at a random time between the two numbers of hours after the last message, and never in the quiet hours.
 - Only one message comes for each quiet spell. The character waits until you answer.
 - If you write before the message is delivered, it is dropped.
-- The AI gets the character's card, your persona and the latest part of the chat. Lorebooks, the author's note and other extensions' additions don't go along.
 - It goes into the chat that was used last. Group chats don't take part.
 
 ## Taproom

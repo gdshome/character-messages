@@ -18,6 +18,7 @@ const HTML = `
             <label>After a quiet spell of <input id="cm_min" class="text_pole" type="number" min="0.25" step="0.25" style="width:5em;display:inline-block"> to <input id="cm_max" class="text_pole" type="number" min="0.25" step="0.25" style="width:5em;display:inline-block"> hours</label>
             <label>Never between <input id="cm_from" class="text_pole" type="number" min="0" max="23" style="width:4em;display:inline-block"> and <input id="cm_to" class="text_pole" type="number" min="0" max="23" style="width:4em;display:inline-block"> o'clock, for all characters</label>
             <div class="flex-container"><div id="cm_save" class="menu_button">Save</div><div id="cm_now" class="menu_button">Write one now</div></div>
+            <div id="cm_last" class="menu_button">What the AI got last time</div>
         </div>
     </div>
 </div>`;
@@ -86,6 +87,22 @@ async function writeNow() {
     }
 }
 
+/** Helps to find out why a message doesn't fit its chat. */
+async function showLast() {
+    try {
+        const l = await call('/last');
+        const { Popup, POPUP_TYPE } = ctx();
+        const text = document.createElement('textarea');
+        text.readOnly = true;
+        text.className = 'text_pole';
+        text.rows = 22;
+        text.value = `${l.name}, ${new Date(l.time).toLocaleString()}\nAI: ${l.api}${l.model ? `, ${l.model}` : ''}\n${l.how}\n\n===== The AI wrote =====\n${l.answer}\n\n===== The AI got =====\n${l.sent}`;
+        await new Popup(text, POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: 'Close' }).show();
+    } catch (error) {
+        toastr.error(error.message, 'Character Messages', { escapeHtml: true });
+    }
+}
+
 let collecting = false;
 /** Brings waiting messages into their chats. */
 async function collect() {
@@ -124,6 +141,7 @@ jQuery(() => {
     $('#extensions_settings2').append(HTML);
     $('#cm_save').on('click', save);
     $('#cm_now').on('click', writeNow);
+    $('#cm_last').on('click', showLast);
     const { eventSource, eventTypes } = ctx();
     eventSource.on(eventTypes.CHAT_CHANGED, show);
     if (eventTypes.MAIN_API_CHANGED) eventSource.on(eventTypes.MAIN_API_CHANGED, () => setTimeout(show, 3000)); // after the settings are saved

@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { askLikeChat, selected } from './ai.js';
+import { plainPrompt, selected, start, tryOut, writeLikeChat } from './ai.js';
 import { accounts, admin, answer, cardFile, dataRoot, nameOf, ownFolder, readCard, readJson, Refused, safeHandle, writeJson } from './lib.js';
 
 export const info = { id: 'character-messages', name: 'Character Messages', description: 'Characters write first after a quiet spell.' };
@@ -13,7 +13,6 @@ export const info = { id: 'character-messages', name: 'Character Messages', desc
 const LABEL = 'Character Messages';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOUR = 60 * 60 * 1000;
-const HISTORY = 12000; // characters of the chat that go along
 let base = '';
 
 /* ---------- settings ---------- */
@@ -24,6 +23,7 @@ const connection = () => ({ mode: 'chat', url: '', model: '', key: '', maxTokens
 const accountFile = handle => path.join(base, 'accounts', `${safeHandle(handle)}.json`);
 const readAccount = handle => ({ characters: {}, quiet: [23, 8], timeZone: '', waiting: {}, inbox: [], ...readJson(accountFile(handle), {}) });
 const writeAccount = (handle, data) => writeJson(accountFile(handle), data);
+const lastFile = handle => path.join(base, 'last', `${safeHandle(handle)}.json`);
 const own = (object, key) => Object.hasOwn(object, key) ? object[key] : undefined;
 
 /* ---------- chats ---------- */
@@ -63,45 +63,21 @@ function quietSince(messages) {
 
 /* ---------- writing ---------- */
 
-const names = (text, char, user) => String(text ?? '').replace(/\{\{char\}\}|<BOT>/gi, char).replace(/\{\{user\}\}|<USER>/gi, user);
-
 function spell(milliseconds) {
     const hours = Math.max(1, Math.round(milliseconds / HOUR));
-    return hours < 36 ? `about ${hours} hour${hours === 1 ? '' : 's'}` : `about ${Math.round(hours / 24)} days`;
-}
-
-function prompt(card, messages, settings, since) {
-    const data = card.data ?? card;
-    const char = nameOf(card);
-    const user = messages.findLast(m => m.is_user)?.name || settings.username || 'User';
-    const fill = text => names(text, char, user).trim();
-    const about = [
-        fill(String(data.system_prompt ?? '').replace(/\{\{original\}\}/gi, '')) || `Write as ${char} in a fictional chat with ${user}.`,
-        fill(data.description), data.personality && `${char}'s personality: ${fill(data.personality)}`, data.scenario && `Scenario: ${fill(data.scenario)}`,
-        settings.power_user?.persona_description && `About ${user}: ${fill(settings.power_user.persona_description)}`,
-    ].filter(Boolean).join('\n\n');
-    const history = [];
-    let size = 0;
-    for (const m of messages.filter(x => !x.is_system && x.mes).reverse()) {
-        const text = fill(m.mes);
-        if (history.length && size + text.length > HISTORY) break;
-        size += text.length;
-        const role = m.is_user ? 'user' : 'assistant';
-        if (history[0]?.role === role) history[0].content = `${text}\n\n${history[0].content}`; else history.unshift({ role, content: text });
-    }
-    return [
-        { role: 'system', content: about },
-        ...history,
-        { role: 'user', content: `[${spell(since)} have passed and ${user} hasn't said anything. Write the one message that ${char} now sends ${user} of their own accord. Keep it short and natural, follow on from what happened last, and stay in character. Don't write ${user}'s words or actions, and don't mention these instructions.]` },
-    ];
+    return hours < 36 ? `About ${hours} hour${hours === 1 ? ' has' : 's have'}` : `About ${Math.round(hours / 24)} days have`;
 }
 
 function clean(text, char) {
     let out = String(text ?? '').replace(/<think(ing)?>[\s\S]*?<\/think(ing)?>/gi, '');
     // The end of a thought whose start wasn't sent.
     out = out.replace(/^[\s\S]*<\/think(ing)?>/i, '').trim();
-    if (out.toLowerCase().startsWith(`${char.toLowerCase()}:`)) out = out.slice(char.length + 1).trim();
-    return out;
+    // The name in front, with or without something around it.
+    const name = char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), before = out;
+    out = out.replace(new RegExp(`^[^\\p{L}\\p{N}]{0,4}${name}[*_]{0,2}\\s*:[*_]{0,2}\\s*`, 'iu'), '');
+    // An opening mark that belonged to the name, such as in "**Iris:** Hi".
+    if (out === before) return out;
+    return out.trim();
 }
 
 /** Why an account can't get messages now, or ''. */
@@ -115,12 +91,6 @@ function trouble(handle) {
         if (error instanceof Refused) return error.message;
         throw error;
     }
-}
-
-/** Returns { text, model, api }. */
-async function ask(handle, messages, names, chat) {
-    const c = connection();
-    return c.mode === 'own' ? { text: await askOwn(messages), model: c.model, api: 'custom' } : askLikeChat(handle, messages, names, chat);
 }
 
 async function askOwn(messages) {
@@ -147,8 +117,17 @@ async function write(handle, avatar, chat, last, messages) {
     const card = readCard(path.join(dataRoot(), handle, 'characters', avatar));
     const settings = readJson(path.join(dataRoot(), handle, 'settings.json'), {});
     const user = messages.findLast(m => m.is_user)?.name || settings.username || 'User';
-    const answered = await ask(handle, prompt(card, messages, settings, Date.now() - chat.time), { char: nameOf(card), user }, messages);
-    const text = clean(answered.text, nameOf(card));
+    const names = { char: nameOf(card), user }, since = spell(Date.now() - chat.time);
+    const c = connection();
+    let answered;
+    if (c.mode === 'own') {
+        const sent = plainPrompt(handle, card, messages, names, since);
+        answered = { text: await askOwn(sent), model: c.model, api: 'custom', how: 'It went to the AI that an administrator chose for all messages.', sent };
+    } else {
+        answered = await writeLikeChat(handle, card, messages, names, since);
+    }
+    const text = clean(answered.text, names.char);
+    writeJson(lastFile(handle), { time: new Date().toISOString(), name: names.char, model: answered.model, api: answered.api, how: answered.how, sent: answered.sent, answer: answered.text });
     if (!text) throw new Refused('The AI sent an empty message.');
     // The person may have written in the meantime.
     const now = latestChat(handle, avatar);
@@ -261,6 +240,14 @@ function saveSettings(request) {
     return { saved: true };
 }
 
+/** What the AI got for the newest message, to find out why one doesn't fit. */
+function last(request) {
+    const l = readJson(lastFile(mine(request)), null);
+    if (!l) throw new Refused('No message has been written yet.');
+    const sent = Array.isArray(l.sent) ? l.sent.map(m => `--- ${m.role} ---\n${m.content}`).join('\n\n') : l.sent;
+    return { ...l, sent };
+}
+
 const inbox = request => ({ messages: readAccount(mine(request)).inbox.map(({ id, avatar, name, file, text, time }) => ({ id, avatar, name, file, text, time })) });
 
 /** Takes an account's waiting messages for a character out of the inbox. Leaves out those that came too late. */
@@ -343,7 +330,8 @@ function saveConnection(request) {
 }
 
 async function test(request) {
-    const answered = await ask(mine(request), [{ role: 'system', content: 'You are a friendly shopkeeper in a story.' }, { role: 'user', content: 'Greet a customer in one short sentence.' }], { char: 'Shopkeeper', user: 'Customer' }, []);
+    const c = connection();
+    const answered = c.mode !== 'own' ? await tryOut(mine(request)) : { model: c.model, text: await askOwn([{ role: 'system', content: 'You are a friendly shopkeeper in a story.' }, { role: 'user', content: 'Greet a customer in one short sentence.' }]) };
     const text = clean(answered.text, 'Shopkeeper');
     if (!text) throw new Refused('The AI sent an empty message. A model that thinks first may need more tokens.');
     return { text, model: answered.model };
@@ -353,9 +341,15 @@ let timer;
 
 export async function init(router) {
     base = ownFolder('character-messages');
-    fs.mkdirSync(path.join(base, 'accounts'), { recursive: true });
+    for (const folder of ['accounts', 'last']) fs.mkdirSync(path.join(base, folder), { recursive: true });
+    try {
+        await start(path.join(base, 'requests'), handle => Object.values(readAccount(handle).characters).some(c => c.on));
+    } catch (error) {
+        console.error(`[${LABEL}] SillyTavern's own requests can't be followed, so every message is put together from the card and the chat.`, error);
+    }
     router.get('/settings', answer(LABEL, settings));
     router.post('/settings', answer(LABEL, saveSettings));
+    router.get('/last', answer(LABEL, last));
     router.get('/inbox', answer(LABEL, inbox));
     router.post('/deliver', answer(LABEL, deliver));
     router.post('/hand', answer(LABEL, hand));
