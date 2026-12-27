@@ -40,6 +40,12 @@ Each account chooses for itself. In a chat, open **Extensions > Character Messag
 - If you write before the message is delivered, it is dropped.
 - It goes into the chat that was used last. Group chats don't take part.
 
+## Pictures
+
+A message can bring a picture: never, sometimes (about one message in three) or always. Each account chooses that for each character in **Extensions > Character Messages**. The AI first writes the message, then describes a photo that fits it, and the account's own **Image Generation** settings make it. **Write one now** makes a picture unless you chose never. When a picture fails, the message comes without it, and **What the AI got last time** says why.
+
+Pictures go into the character's gallery. They use the same key or graphics card as the ones you make yourself. Video models don't work here.
+
 ## Taproom
 
 Taproom 2.9 or later looks about twice an hour and shows a notification. The message is in the chat when you open it. While SillyTavern's page is open and in front on a computer, the message goes there instead.

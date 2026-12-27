@@ -232,7 +232,7 @@ export async function writeLikeChat(handle, card, messages, names, since) {
     if (old) {
         const body = goOn(old, choice, reply, names, since, format);
         try {
-            return { text: await send(old.kind, body, user), model: body.model ?? '', api: old.kind === 'chat' ? body.chat_completion_source : body.api_type, how: 'It went on from the request behind the last reply.', sent: body.messages ?? body.prompt };
+            return { text: await send(old.kind, body, user), kind: old.kind, body, format, model: body.model ?? '', api: old.kind === 'chat' ? body.chat_completion_source : body.api_type, how: 'It went on from the request behind the last reply.', sent: body.messages ?? body.prompt };
         } catch (error) {
             // The AI of that reply may be gone since.
             if (!(error instanceof Refused) || !choice) throw error;
@@ -241,7 +241,7 @@ export async function writeLikeChat(handle, card, messages, names, since) {
     if (!choice) throw trouble;
     const attempt = async model => {
         const body = fresh(choice, card, messages, names, since, format, model);
-        return { text: await send(choice.kind, body, user), model, api: choice.source, how: 'The request behind the last reply wasn\'t known, so this one was put together from the card, your persona and the chat.', sent: body.messages ?? body.prompt };
+        return { text: await send(choice.kind, body, user), kind: choice.kind, body, format, model, api: choice.source, how: 'The request behind the last reply wasn\'t known, so this one was put together from the card, your persona and the chat.', sent: body.messages ?? body.prompt };
     };
     const used = lastModel(choice, messages);
     if (used && used !== choice.model) {
@@ -252,6 +252,23 @@ export async function writeLikeChat(handle, card, messages, names, since) {
         }
     }
     return attempt(choice.model);
+}
+
+/** Asks one more thing after a message was written, with everything before it still there. */
+export async function askNext(handle, written, text, question) {
+    const body = structuredClone(written.body);
+    if (written.kind === 'chat') body.messages.push({ role: 'assistant', content: text }, { role: 'user', content: question });
+    else body.prompt = body.prompt + written.format.reply(text) + written.format.turn('system', '', question) + written.format.opening();
+    return send(written.kind, body, await userOf(handle));
+}
+
+/** Runs one of SillyTavern's other requests for an account. */
+export async function runFor(handle, file, url, body) {
+    const { router } = await silly(`endpoints/${file}.js`);
+    const { status, data } = await run(router, url, body, await userOf(handle));
+    if (status >= 400 || data?.error) throw new Refused(`SillyTavern refused the request.${problem(data)}`);
+    if (typeof data !== 'string') return data;
+    try { return JSON.parse(data); } catch { return data; }
 }
 
 /** A prompt for an AI that knows nothing of the account's settings. */

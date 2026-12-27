@@ -19,6 +19,7 @@ export function readJson(file, empty) {
 
 export function writeJson(file, data) {
     const temporary = `${file}.${process.pid}.tmp`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(temporary, JSON.stringify(data, null, 1));
     fs.renameSync(temporary, file);
 }

@@ -5,8 +5,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plainPrompt, selected, start, tryOut, writeLikeChat } from './ai.js';
+import { askNext, plainPrompt, runFor, selected, start, tryOut, writeLikeChat } from './ai.js';
 import { accounts, admin, answer, cardFile, dataRoot, nameOf, ownFolder, readCard, readJson, Refused, safeHandle, writeJson } from './lib.js';
+import { paint, pictureQuestion, pictureTrouble } from './painter.js';
 
 export const info = { id: 'character-messages', name: 'Character Messages', description: 'Characters write first after a quiet spell.' };
 
@@ -113,7 +114,7 @@ async function askOwn(messages) {
 }
 
 /** Writes a message for this chat and puts it into the inbox. */
-async function write(handle, avatar, chat, last, messages) {
+async function write(handle, avatar, chat, last, messages, picture) {
     const card = readCard(path.join(dataRoot(), handle, 'characters', avatar));
     const settings = readJson(path.join(dataRoot(), handle, 'settings.json'), {});
     const user = messages.findLast(m => m.is_user)?.name || settings.username || 'User';
@@ -127,18 +128,64 @@ async function write(handle, avatar, chat, last, messages) {
         answered = await writeLikeChat(handle, card, messages, names, since);
     }
     const text = clean(answered.text, names.char);
-    writeJson(lastFile(handle), { time: new Date().toISOString(), name: names.char, model: answered.model, api: answered.api, how: answered.how, sent: answered.sent, answer: answered.text });
+    const report = { time: new Date().toISOString(), name: names.char, model: answered.model, api: answered.api, how: answered.how, sent: answered.sent, answer: answered.text };
+    writeJson(lastFile(handle), report);
     if (!text) throw new Refused('The AI sent an empty message.');
     // The person may have written in the meantime.
     const now = latestChat(handle, avatar);
     const still = now?.file === chat.file && quietSince(readChat(now.place).messages);
     if (!still || mark(still) !== mark(last)) return false;
+    // The message goes out even when its picture fails.
+    let media = null;
+    if (picture) {
+        try {
+            media = await makePicture(handle, avatar, names, answered, text, c.mode === 'own');
+            report.picture = media.title;
+        } catch (error) {
+            report.picture = `No picture: ${error instanceof Refused ? error.message : 'something went wrong, see SillyTavern\'s log.'}`;
+            console.error(`[${LABEL}] No picture for ${avatar} of ${handle}:`, error instanceof Refused ? error.message : error);
+        }
+        writeJson(lastFile(handle), report);
+    }
     const account = readAccount(handle);
+    for (const old of account.inbox) if (old.avatar === avatar) dropPicture(handle, old.media);
     account.inbox = account.inbox.filter(m => m.avatar !== avatar);
-    account.inbox.push({ id: crypto.randomUUID(), avatar, name: nameOf(card), file: chat.file, text, time: new Date().toISOString(), after: mark(last), model: answered.model, api: answered.api });
+    account.inbox.push({ id: crypto.randomUUID(), avatar, name: nameOf(card), file: chat.file, text, media, time: new Date().toISOString(), after: mark(last), model: answered.model, api: answered.api });
     writeAccount(handle, account);
     return true;
 }
+
+/** Lets the AI describe a photo, makes it, and puts it into the account's own pictures. */
+async function makePicture(handle, avatar, names, answered, text, isOwn) {
+    const trouble = pictureTrouble(handle);
+    if (trouble) throw new Refused(trouble);
+    const question = pictureQuestion(names);
+    const described = clean(isOwn
+        ? await askOwn([...answered.sent, { role: 'assistant', content: text }, { role: 'user', content: question }])
+        : await askNext(handle, answered, text, question), names.char);
+    const made = await paint(handle, avatar, names, described, (file, url, body) => runFor(handle, file, url, body));
+    const name = `${names.char}_${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    const saved = await runFor(handle, 'images', '/upload', { image: made.data, format: made.format, ch_name: names.char, filename: name });
+    if (!saved?.path) throw new Refused('SillyTavern couldn\'t save the picture.');
+    return { url: saved.path, type: 'image', title: made.prompt, source: 'generated' };
+}
+
+/** Removes the picture of a message that came too late. */
+function dropPicture(handle, media) {
+    if (!media?.url) return;
+    const images = path.join(dataRoot(), handle, 'user', 'images');
+    let place;
+    try {
+        place = path.resolve(dataRoot(), handle, decodeURIComponent(media.url).replace(/^\/+/, ''));
+    } catch {
+        return;
+    }
+    if (place.startsWith(images + path.sep)) fs.rmSync(place, { force: true });
+}
+
+// How often a message brings a picture.
+const CHANCES = { never: 0, sometimes: 0.3, always: 1 };
+const wantsPicture = wish => Math.random() < (CHANCES[wish.pictures] ?? 0);
 
 /* ---------- waiting ---------- */
 
@@ -205,7 +252,7 @@ async function consider(handle, avatar, wish) {
         writeAccount(handle, now);
     };
     try {
-        await write(handle, avatar, chat, last, readChat(chat.place).messages);
+        await write(handle, avatar, chat, last, readChat(chat.place).messages, wantsPicture(wish));
         settle({ done: true });
     } catch (error) {
         const tries = plan.tries + 1;
@@ -220,19 +267,19 @@ const mine = request => request.user.profile.handle;
 
 function settings(request) {
     const account = readAccount(mine(request));
-    const wish = own(account.characters, String(request.query.avatar ?? '')) ?? { on: false, hours: [6, 24] };
-    return { admin: !!request.user.profile.admin, trouble: trouble(mine(request)), wish, quiet: account.quiet };
+    const wish = own(account.characters, String(request.query.avatar ?? '')) ?? { on: false, hours: [6, 24], pictures: 'never' };
+    return { admin: !!request.user.profile.admin, trouble: trouble(mine(request)), pictureTrouble: pictureTrouble(mine(request)), wish: { pictures: 'never', ...wish }, quiet: account.quiet };
 }
 
 function saveSettings(request) {
-    const { avatar, on, hours, quiet, timeZone } = request.body;
+    const { avatar, on, hours, quiet, timeZone, pictures } = request.body;
     if (!cardFile(request.user.directories.characters, avatar)) throw new Refused('This character isn\'t on the server any more.');
     const [min, max] = (hours ?? []).map(Number);
     if (!(min >= 0.25 && max >= min && max <= 24 * 60)) throw new Refused('The first number of hours has to be at least 0.25 and not above the second.');
     const [from, to] = (quiet ?? []).map(Number);
     if (![from, to].every(h => Number.isInteger(h) && h >= 0 && h <= 23)) throw new Refused('Quiet hours go from 0 to 23.');
     const account = readAccount(mine(request));
-    Object.defineProperty(account.characters, avatar, { value: { on: !!on, hours: [min, max] }, enumerable: true, configurable: true, writable: true });
+    Object.defineProperty(account.characters, avatar, { value: { on: !!on, hours: [min, max], pictures: Object.hasOwn(CHANCES, pictures) ? pictures : own(account.characters, avatar)?.pictures ?? 'never' }, enumerable: true, configurable: true, writable: true });
     account.quiet = [from, to];
     account.timeZone = String(timeZone ?? '').slice(0, 60);
     delete account.waiting[avatar];
@@ -248,7 +295,7 @@ function last(request) {
     return { ...l, sent };
 }
 
-const inbox = request => ({ messages: readAccount(mine(request)).inbox.map(({ id, avatar, name, file, text, time }) => ({ id, avatar, name, file, text, time })) });
+const inbox = request => ({ messages: readAccount(mine(request)).inbox.map(({ id, avatar, name, file, text, time, media }) => ({ id, avatar, name, file, text, time, picture: !!media })) });
 
 /** Takes an account's waiting messages for a character out of the inbox. Leaves out those that came too late. */
 function take(handle, avatar) {
@@ -260,11 +307,13 @@ function take(handle, avatar) {
     return items.filter(m => {
         const place = path.join(chatFolder(handle, avatar), `${m.file}.jsonl`);
         const last = fs.existsSync(place) && quietSince(readChat(place).messages);
-        return last && mark(last) === m.after;
+        const fits = !!last && mark(last) === m.after;
+        if (!fits) dropPicture(handle, m.media);
+        return fits;
     });
 }
 
-const line = m => ({ name: m.name, is_user: false, is_system: false, send_date: m.time, mes: m.text, extra: { api: m.api, model: m.model, character_messages: true } });
+const line = m => ({ name: m.name, is_user: false, is_system: false, send_date: m.time, mes: m.text, extra: { api: m.api, model: m.model, character_messages: true, ...(m.media ? { media: [m.media], media_display: 'gallery', media_index: 0, inline_image: true } : {}) } });
 
 /** Writes a waiting message into its chat file. For a chat that nobody has open. */
 function deliver(request) {
@@ -297,7 +346,9 @@ async function now(request) {
     if (!last) throw new Refused('The character only writes first when the last message in the chat is theirs and you have written before. After one of these messages it is your turn.');
     looking = true;
     try {
-        return { written: await write(handle, avatar, chat, last, messages) };
+        const wish = own(readAccount(handle).characters, avatar) ?? {};
+        // To try it out, "sometimes" is enough for a picture.
+        return { written: await write(handle, avatar, chat, last, messages, (CHANCES[wish.pictures] ?? 0) > 0) };
     } finally {
         looking = false;
     }

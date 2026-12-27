@@ -17,6 +17,8 @@ const HTML = `
             <label class="checkbox_label"><input id="cm_on" type="checkbox"><span id="cm_who"></span></label>
             <label>After a quiet spell of <input id="cm_min" class="text_pole" type="number" min="0.25" step="0.25" style="width:5em;display:inline-block"> to <input id="cm_max" class="text_pole" type="number" min="0.25" step="0.25" style="width:5em;display:inline-block"> hours</label>
             <label>Never between <input id="cm_from" class="text_pole" type="number" min="0" max="23" style="width:4em;display:inline-block"> and <input id="cm_to" class="text_pole" type="number" min="0" max="23" style="width:4em;display:inline-block"> o'clock, for all characters</label>
+            <label>Pictures with a message <select id="cm_pictures" class="text_pole" style="width:auto;display:inline-block"><option value="never">Never</option><option value="sometimes">Sometimes</option><option value="always">Always</option></select></label>
+            <small id="cm_trouble"></small>
             <div class="flex-container"><div id="cm_save" class="menu_button">Save</div><div id="cm_now" class="menu_button">Write one now</div></div>
             <div id="cm_last" class="menu_button">What the AI got last time</div>
         </div>
@@ -56,6 +58,8 @@ async function show() {
     $('#cm_max').val(s.wish.hours[1]);
     $('#cm_from').val(s.quiet[0]);
     $('#cm_to').val(s.quiet[1]);
+    $('#cm_pictures').val(s.wish.pictures);
+    $('#cm_trouble').text(s.pictureTrouble ? `No pictures now: ${s.pictureTrouble}` : 'Pictures use your Image Generation settings.');
     $('#cm_form').show();
 }
 
@@ -66,6 +70,7 @@ async function save() {
         await call('/settings', {
             avatar: character.avatar, on: $('#cm_on').prop('checked'), hours: [Number($('#cm_min').val()), Number($('#cm_max').val())],
             quiet: [Number($('#cm_from').val()), Number($('#cm_to').val())], timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            pictures: $('#cm_pictures').val(),
         });
         toastr.success('Saved.', 'Character Messages');
         return true;
@@ -96,7 +101,7 @@ async function showLast() {
         text.readOnly = true;
         text.className = 'text_pole';
         text.rows = 22;
-        text.value = `${l.name}, ${new Date(l.time).toLocaleString()}\nAI: ${l.api}${l.model ? `, ${l.model}` : ''}\n${l.how}\n\n===== The AI wrote =====\n${l.answer}\n\n===== The AI got =====\n${l.sent}`;
+        text.value = `${l.name}, ${new Date(l.time).toLocaleString()}\nAI: ${l.api}${l.model ? `, ${l.model}` : ''}\n${l.how}${l.picture ? `\nPicture: ${l.picture}` : ''}\n\n===== The AI wrote =====\n${l.answer}\n\n===== The AI got =====\n${l.sent}`;
         await new Popup(text, POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: 'Close' }).show();
     } catch (error) {
         toastr.error(error.message, 'Character Messages', { escapeHtml: true });
